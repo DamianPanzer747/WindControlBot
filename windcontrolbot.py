@@ -1229,6 +1229,7 @@ data = {
     "inventory": {},
     "achievement_data": {},
     "daily_rewards": {},
+    "daily_drops": {},
     "bans": {},
     "mutes": {},
     "guild_settings": {},
@@ -2734,7 +2735,7 @@ async def security_status_cmd(interaction: discord.Interaction):
 async def daily(interaction: discord.Interaction):
     try:
         uid = str(interaction.user.id)
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = datetime.now(timezone.utc).date().isoformat()
         
         daily_rewards = data.get("daily_rewards", {})
         last_claim = daily_rewards.get(uid, "")
@@ -2775,6 +2776,165 @@ async def daily(interaction: discord.Interaction):
         await interaction.response.send_message(embed=embed, ephemeral=True)
     except Exception as e:
         safe_log(f"Daily error: {e}", "ERROR")
+
+
+class DailyDropView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(
+        label="Claim the Shells",
+        style=discord.ButtonStyle.success,
+        custom_id="windcontrol:daily-drop:claim",
+        emoji="🪙",
+    )
+    async def claim(self, interaction: discord.Interaction, button: Button):
+        if interaction.guild_id is None or interaction.message is None:
+            await interaction.response.send_message(
+                "Daily drops can only be claimed in their server message.",
+                ephemeral=True,
+            )
+            return
+
+        guild_drops = data.setdefault("daily_drops", {})
+        drop = guild_drops.get(str(interaction.guild_id))
+        if not drop or drop.get("message_id") != interaction.message.id:
+            await interaction.response.send_message(
+                "This Shell drop has expired.",
+                ephemeral=True,
+            )
+            return
+
+        if drop.get("claimed_by") is not None:
+            await interaction.response.send_message(
+                f"This drop was already claimed by <@{drop['claimed_by']}>.",
+                ephemeral=True,
+            )
+            return
+
+        reward = int(drop.get("reward", 0))
+        if reward <= 0:
+            await interaction.response.send_message(
+                "This drop is unavailable. Please contact a server administrator.",
+                ephemeral=True,
+            )
+            return
+
+        uid = str(interaction.user.id)
+        drop["claimed_by"] = uid
+        shells = data.setdefault("shells", {})
+        shells[uid] = int(shells.get(uid, 0)) + reward
+        save()
+
+        button.disabled = True
+        embed = discord.Embed(
+            title="🏆 Daily Shell Drop Claimed!",
+            description=f"{interaction.user.mention} won the **{reward:,} Shell** jackpot!",
+            color=BotColors.SUCCESS,
+        )
+        embed.set_footer(text="A new drop arrives tomorrow at 12:00 UTC.")
+        await interaction.response.edit_message(embed=embed, view=self)
+
+
+async def publish_daily_drop(guild: discord.Guild) -> bool:
+    drop = data.setdefault("daily_drops", {}).get(str(guild.id))
+    if not drop:
+        return False
+
+    channel = guild.get_channel(int(drop.get("channel_id", 0)))
+    if not isinstance(channel, discord.TextChannel):
+        safe_log(f"Daily drop channel is unavailable in guild {guild.id}", "WARNING")
+        return False
+
+    reward = random.randint(100, 300)
+    today = datetime.now(timezone.utc).date().isoformat()
+    embed = discord.Embed(
+        title="🪙 Daily Shell Drop!",
+        description=(
+            f"There's **{reward:,} Shells** up for grabs!\n"
+            "The first person to press the button wins the whole jackpot."
+        ),
+        color=BotColors.GOLD,
+    )
+    embed.set_footer(text="One winner • New drop daily at 12:00 UTC")
+    message = await channel.send(embed=embed, view=DailyDropView())
+
+    drop.update({
+        "post_date": today,
+        "message_id": message.id,
+        "reward": reward,
+        "claimed_by": None,
+    })
+    save()
+    return True
+
+
+@bot.tree.command(
+    name="daily_drop_setup",
+    description="Set the channel for the daily Shell jackpot (Manage Server)",
+)
+@app_commands.describe(channel="Text channel where daily Shell drops will appear")
+async def daily_drop_setup(
+    interaction: discord.Interaction,
+    channel: discord.TextChannel,
+):
+    guild = interaction.guild
+    member = interaction.user
+    if guild is None or not isinstance(member, discord.Member):
+        await interaction.response.send_message(
+            "This command can only be used in a server.",
+            ephemeral=True,
+        )
+        return
+    if not member.guild_permissions.manage_guild:
+        await interaction.response.send_message(
+            "You need the Manage Server permission to configure daily drops.",
+            ephemeral=True,
+        )
+        return
+
+    bot_member = guild.me
+    permissions = channel.permissions_for(bot_member) if bot_member else None
+    if permissions is None or not (
+        permissions.view_channel and permissions.send_messages and permissions.embed_links
+    ):
+        await interaction.response.send_message(
+            "I need View Channel, Send Messages, and Embed Links in that channel.",
+            ephemeral=True,
+        )
+        return
+
+    drop = data.setdefault("daily_drops", {}).setdefault(str(guild.id), {})
+    drop["channel_id"] = channel.id
+    save()
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    if drop.get("post_date") == today and drop.get("message_id"):
+        await interaction.response.send_message(
+            f"Daily drops are configured for {channel.mention}. Today's jackpot is already live; "
+            "this channel will be used starting tomorrow at 12:00 UTC.",
+            ephemeral=True,
+        )
+        return
+
+    try:
+        if await publish_daily_drop(guild):
+            await interaction.response.send_message(
+                f"Daily drops are configured for {channel.mention}. The first jackpot is live; "
+                "future drops appear daily at 12:00 UTC.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                "I saved the channel, but couldn't publish the drop. Check my channel permissions.",
+                ephemeral=True,
+            )
+    except discord.HTTPException as exc:
+        safe_log(f"Could not publish daily drop in guild {guild.id}: {exc}", "ERROR")
+        await interaction.response.send_message(
+            "I saved the channel, but Discord rejected the drop message. Check my channel permissions.",
+            ephemeral=True,
+        )
 
 # ════════════════════════════════════════════════════════════════════════════════
 # ✅ PART 17: MODERATION COMMANDS (YOUR ORIGINALS) - CONTINUES IN NEXT PART
@@ -4087,12 +4247,34 @@ async def scheduled_messages_worker():
 @tasks.loop(hours=24)
 async def daily_reset():
     try:
-        # Reset daily rewards
-        data["daily_rewards"] = {}
+        today = datetime.now(timezone.utc).date().isoformat()
+        daily_rewards = data.setdefault("daily_rewards", {})
+        for user_id, last_claim in list(daily_rewards.items()):
+            if last_claim != today:
+                daily_rewards.pop(user_id, None)
         save()
-        safe_log("Daily reset completed", "INFO")
+        safe_log("Expired daily reward claims cleaned up", "INFO")
     except Exception as e:
         safe_log(f"Daily reset error: {e}", "ERROR")
+
+@tasks.loop(minutes=5)
+async def daily_drop_worker():
+    try:
+        now = datetime.now(timezone.utc)
+        if now.hour < 12:
+            return
+
+        today = now.date().isoformat()
+        for guild in bot.guilds:
+            drop = data.setdefault("daily_drops", {}).get(str(guild.id))
+            if not drop or drop.get("post_date") == today:
+                continue
+            try:
+                await publish_daily_drop(guild)
+            except discord.HTTPException as exc:
+                safe_log(f"Could not post daily drop in guild {guild.id}: {exc}", "ERROR")
+    except Exception as e:
+        safe_log(f"Daily drop worker error: {e}", "ERROR")
 
 @tasks.loop(minutes=30)
 async def unban_expired():
@@ -4336,6 +4518,10 @@ async def status(interaction: discord.Interaction):
 
 async def startup():
     try:
+        if not getattr(bot, "_daily_drop_view_registered", False):
+            bot.add_view(DailyDropView())
+            bot._daily_drop_view_registered = True
+
         # Start background tasks
         if not autosave.is_running():
             autosave.start()
@@ -4348,6 +4534,10 @@ async def startup():
         if not daily_reset.is_running():
             daily_reset.start()
             safe_log("✅ Daily reset started", "INFO")
+
+        if not daily_drop_worker.is_running():
+            daily_drop_worker.start()
+            safe_log("✅ Daily Shell drop worker started", "INFO")
         
         if not unban_expired.is_running():
             unban_expired.start()
