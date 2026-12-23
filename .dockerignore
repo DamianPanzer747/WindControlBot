@@ -1,0 +1,12 @@
+.env
+cookies.txt
+.git
+.pytest_cache
+__pycache__
+*.py[cod]
+*.db
+windcontrolbot.log
+ffmpeg.exe
+captchas/
+.venv/
+venv/

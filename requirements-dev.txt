@@ -1,0 +1,5 @@
+echo pytest==9.1.1 >> requirements-dev.txt
+echo pytest-asyncio==0.24.0 >> requirements-dev.txt
+echo pytest-cov==7.1.0 >> requirements-dev.txt
+echo pytest-mock==3.14.0 >> requirements-dev.txt
+echo aioresponses==0.7.6 >> requirements-dev.txt
